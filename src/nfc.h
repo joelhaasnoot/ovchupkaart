@@ -15,6 +15,9 @@ enum class CardKind {
   ReadError,    // card left the field mid-read
 };
 
+// readOvExpiry()/CardTap.expiry: the card was there but sector 0 wouldn't read.
+constexpr uint32_t EXPIRY_UNREADABLE = 0xFFFFFFFF;
+
 struct CardTap {
   CardKind kind;
   uint8_t uid[10];
@@ -58,6 +61,10 @@ class CardReader {
   int transceive(const uint8_t* apdu, uint8_t len, uint8_t* out, int maxLen);
   int selectPpse(uint8_t* fci, int maxLen, int& fciLen);  // 1 = payment, 0 = not, -1 = read error
   uint32_t readExpiry(const uint8_t* ppse, int ppseLen);
+  bool mifareAuth(uint8_t block, uint8_t keyType, const uint8_t* key);
+  int mifareRead(uint8_t block, uint8_t* out16);
+  bool selectOnce();        // re-select the card after a halting auth failure
+  uint32_t readOvExpiry();  // OV-chipkaart validity date as YYMMDD, or 0
 
   bool ok_ = false;
   uint32_t firmware_ = 0;

@@ -97,6 +97,7 @@ screen still shows a random screen.
 | Card | Result |
 |---|---|
 | OV-chipkaart (MIFARE Classic) | IN OV-chipkaart, then UIT OV-chipkaart with a pretend ride price and saldo |
+| Expired OV-chipkaart | Kaart verlopen, with the real "Geldig tot" date read from the card |
 | OV-chipkaart with less than € 4,00 saldo | Saldo te laag (each card starts with a random pretend saldo) |
 | Bank card with a fixed UID | IN Betaalpas / UIT Betaalpas |
 | Phone, or bank card with a random UID | OK Creditcard (it can't tell check-in from check-out) |
@@ -108,6 +109,14 @@ screen still shows a random screen.
 A card resting on the reader counts as one tap. If a card drops out and
 comes back within 2 s of last being seen (lifted slowly through the edge of
 the field), that's still the same tap and nothing new is shown.
+
+The OV-chipkaart's validity date is real, not simulated. Sector 0 of the
+MIFARE Classic is readable with the all-zero key (public card metadata only —
+the travel history stays locked), and block 1 holds a fixed header and a
+14-bit expiry counted in days from 1997-01-01, the same fields NXP TagInfo
+reads. An expired card shows **Kaart verlopen** with its "Geldig tot" date; a
+card that can't be read shows **Probeer opnieuw**. No travel data, card
+number, or balance is read. This is the method NXP TagInfo uses.
 
 Payment cards are recognised by selecting the EMV payment directory
 (`2PAY.SYS.DDF01`). To read the expiry date, the app then selects the first

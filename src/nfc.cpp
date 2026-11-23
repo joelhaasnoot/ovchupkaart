@@ -335,6 +335,7 @@ bool CardReader::classify(const uint8_t* resp, int len, CardTap& tap) {
     }
   } else if (tap.sak & 0x08) {
     tap.kind = CardKind::OvChipkaart;
+    tap.expiry = readOvExpiry();
   } else if (tap.sak == 0x00) {
     tap.kind = CardKind::NsTicket;
   } else {
@@ -532,6 +533,120 @@ int CardReader::transceive(const uint8_t* apdu, uint8_t len, uint8_t* out, int m
     return transceive(get, sizeof(get), out, maxLen);
   }
   return r;
+}
+
+// --- MIFARE Classic (OV-chipkaart) --------------------------------------------
+// Authenticates a block, then reads it. Only publicly standardised keys are
+// tried (factory default, the MAD directory key, generic published defaults):
+// enough for readable metadata, not the protected travel sectors.
+
+bool CardReader::mifareAuth(uint8_t block, uint8_t keyType, const uint8_t* key) {
+  uint8_t cmd[2 + 2 + 6 + 4];  // command, target, keyType, block, key, UID
+  cmd[0] = CMD_IN_DATA_EXCHANGE;
+  cmd[1] = 0x01;             // target 1
+  cmd[2] = keyType;          // 0x60 key A, 0x61 key B
+  cmd[3] = block;
+  memcpy(cmd + 4, key, 6);
+  memcpy(cmd + 10, lastUid_, 4);  // 4-byte UID / NUID
+  uint8_t resp[8];
+  int n = command(cmd, sizeof(cmd), resp, sizeof(resp), 200);
+  return n >= 1 && (resp[0] & 0x3F) == 0;
+}
+
+int CardReader::mifareRead(uint8_t block, uint8_t* out16) {
+  const uint8_t cmd[] = {CMD_IN_DATA_EXCHANGE, 0x01, 0x30, block};
+  uint8_t resp[20];
+  int n = command(cmd, sizeof(cmd), resp, sizeof(resp), 200);
+  if (n < 17 || (resp[0] & 0x3F) != 0) {
+    return -1;
+  }
+  memcpy(out16, resp + 1, 16);
+  return 16;
+}
+
+namespace {
+
+bool isLeap(int y) {
+  return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+}
+
+// A 14-bit day count from 1997-01-01, as used in the OV-chipkaart, to YYMMDD.
+uint32_t ovDateToYmd(uint32_t days) {
+  int y = 1997;
+  while (days >= (uint32_t)(isLeap(y) ? 366 : 365)) {
+    days -= isLeap(y) ? 366 : 365;
+    y++;
+  }
+  static const int mlen[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  int m = 1;
+  while (true) {
+    int dim = mlen[m - 1] + (m == 2 && isLeap(y) ? 1 : 0);
+    if (days < (uint32_t)dim) {
+      break;
+    }
+    days -= dim;
+    m++;
+  }
+  return (y % 100) * 10000 + m * 100 + (days + 1);
+}
+
+}  // namespace
+
+// Reads the OV-chipkaart validity date, the way NXP TagInfo does: sector 0 is
+// readable with the all-zero key (public metadata only, no travel log), and
+// block 1 holds a fixed header and a 14-bit expiry day count from 1997-01-01.
+// Returns the expiry as YYMMDD, or 0 if the card isn't a readable OV-chipkaart.
+// Re-selects the card after a failed auth (which halts it), so a read can be
+// retried. Updates the stored UID. Returns true if a card answered.
+bool CardReader::selectOnce() {
+  setRetries(0x01);
+  const uint8_t list[] = {CMD_IN_LIST_PASSIVE, 0x01, 0x00};
+  uint8_t resp[32];
+  int n = command(list, sizeof(list), resp, sizeof(resp), 300);
+  if (n < 2 || resp[0] < 1) {
+    return false;
+  }
+  if (n >= 6 && n >= 6 + resp[5]) {
+    lastUidLen_ = min<uint8_t>(resp[5], sizeof(lastUid_));
+    memcpy(lastUid_, resp + 6, lastUidLen_);
+  }
+  return true;
+}
+
+uint32_t CardReader::readOvExpiry() {
+  static const uint8_t ZERO[6] = {0, 0, 0, 0, 0, 0};
+  static const uint8_t HEADER[11] = {0x84, 0x00, 0x00, 0x00, 0x06, 0x03, 0xA0, 0x00, 0x13, 0xAE, 0xE4};
+
+  // Only block 1 (header + expiry) is required. A failed auth halts the card,
+  // so re-select and retry; a brief tap can otherwise miss on the first try.
+  uint8_t b1[16];
+  bool ok = false;
+  for (int attempt = 0; attempt < 5 && !ok; attempt++) {
+    if (attempt > 0 && !selectOnce()) {
+      continue;
+    }
+    ok = mifareAuth(1, 0x60, ZERO) && mifareRead(1, b1) >= 0;
+  }
+  if (!ok) {
+    Serial.println("OV: could not read sector 0 (card moved?)");
+    return EXPIRY_UNREADABLE;  // transient: ask for another tap, don't assume valid
+  }
+  if (memcmp(b1, HEADER, sizeof(HEADER)) != 0) {
+    Serial.println("OV: sector 0 readable but not the expected layout");
+    return 0;
+  }
+  uint32_t days = ((uint32_t)(b1[11] & 0x03) << 12) | ((uint32_t)b1[12] << 4) | (b1[13] >> 4);
+  uint32_t ymd = ovDateToYmd(days);
+  // Block 2 gives the card type, for the log only: don't fail the expiry on it.
+  uint8_t b2[16];
+  const char* typeName = "unknown";
+  if (mifareRead(2, b2) >= 0) {
+    uint8_t type = b2[2] & 0x0F;  // 0 = anonymous, 2 = personal
+    typeName = type == 0 ? "anonymous" : type == 2 ? "personal" : "unknown";
+  }
+  Serial.printf("OV: %s card, valid until %02lu-%02lu-20%02lu\n", typeName,
+                (unsigned long)(ymd % 100), (unsigned long)(ymd / 100 % 100), (unsigned long)(ymd / 10000));
+  return ymd;
 }
 
 int CardReader::selectPpse(uint8_t* fci, int maxLen, int& fciLen) {

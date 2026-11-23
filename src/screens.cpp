@@ -29,7 +29,7 @@ const Response RESPONSES[] = {
   {Tone::Warning, "U bent al uitgecheckt", "You have already checked out", {}, 3, false},
   {Tone::Error, "Saldo te laag", "Insufficient balance", {}, 3, false},
   {Tone::Error, "Kaart geblokkeerd", "Card blocked", {}, 3, false},
-  {Tone::Error, "Kaart verlopen", "Card expired", {}, 3, false},
+  {Tone::Error, "Kaart verlopen", nullptr, {}, 3, false},  // date shown as a "Geldig tot" line
 
   // NS single-use chip ticket (MIFARE Ultralight)
   {Tone::Success, "Welkom bij NS", nullptr, {}, 1, false},

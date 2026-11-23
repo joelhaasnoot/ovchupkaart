@@ -284,17 +284,31 @@ void handleCard(const CardTap& tap) {
   printUid(tap.uid, tap.uidLen);
   const char* kinds[] = {"OV-chipkaart", "payment", "NS ticket", "unsupported", "read error"};
   Serial.printf(" -> %s%s", kinds[(int)tap.kind], tap.randomUid ? " (random UID)" : "");
-  if (tap.expiry) {
+  if (tap.expiry == EXPIRY_UNREADABLE) {
+    Serial.print(", expiry unreadable");
+  } else if (tap.expiry) {
     Serial.printf(", expires 20%02lu-%02lu", (unsigned long)(tap.expiry / 10000),
                   (unsigned long)(tap.expiry / 100 % 100));
   }
   Serial.println();
 
   // Bank cards: show the expiry date on every screen, if the card gave one.
-  char expires[24] = "";
-  if (tap.kind == CardKind::Payment && tap.expiry) {
-    snprintf(expires, sizeof(expires), "Expires %02lu/%02lu", (unsigned long)(tap.expiry / 100 % 100),
-             (unsigned long)(tap.expiry / 10000));
+  char expires[28] = "";
+  bool hasExpiry = tap.expiry && tap.expiry != EXPIRY_UNREADABLE &&
+                   (tap.kind == CardKind::Payment || tap.kind == CardKind::OvChipkaart);
+  if (hasExpiry) {
+    // "Verliep ..." once the date has passed, "Geldig tot ..." while still valid.
+    const char* verb = tap.expiry < firmwareDate() ? "Verliep" : "Geldig tot";
+    if (tap.kind == CardKind::OvChipkaart) {
+      // The OV-chipkaart gives a full date: "Verliep 23-08-2022".
+      snprintf(expires, sizeof(expires), "%s %02lu-%02lu-20%02lu", verb,
+               (unsigned long)(tap.expiry % 100), (unsigned long)(tap.expiry / 100 % 100),
+               (unsigned long)(tap.expiry / 10000));
+    } else {
+      // Bank cards give only month and year: "Verliep 08-2022".
+      snprintf(expires, sizeof(expires), "%s %02lu-20%02lu", verb,
+               (unsigned long)(tap.expiry / 100 % 100), (unsigned long)(tap.expiry / 10000));
+    }
   }
   auto show = [&](int idx, int fare, int balance) { showResponse(idx, fare, balance, expires); };
 
@@ -321,6 +335,14 @@ void handleCard(const CardTap& tap) {
       }
       break;
     case CardKind::OvChipkaart:
+      if (tap.expiry == EXPIRY_UNREADABLE) {
+        show(R_PROBEER_OPNIEUW, 0, 0);  // card there but sector 0 didn't read
+        return;
+      }
+      if (tap.expiry != 0 && tap.expiry < firmwareDate()) {
+        show(R_VERLOPEN, 0, 0);
+        return;
+      }
       break;
   }
 
