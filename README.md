@@ -112,14 +112,22 @@ At 115200 baud, for testing without a reader:
 | `cards` | List the saved cards |
 | `clear` | Forget all cards |
 
-The two-USB-port CYD variant uses an ST7789 panel. On that board, swap
-`-DILI9341_2_DRIVER=1` for `-DST7789_DRIVER=1`, and add
-`tft.invertDisplay(true)` if the colours come out inverted (untested).
-
 ## Build & flash
+
+There are two build targets, one per board variant. The pins are the same on
+both.
+
+| Board | Target |
+|---|---|
+| One USB port (micro-USB) | `cyd` |
+| Two USB ports (USB-C + micro-USB) | `cyd2usb`: same as `cyd` with colour inversion on, otherwise every colour shows as its opposite (red as light blue, blue as yellow) |
 
 ```bash
 pio run -e cyd -t upload
+```
+
+```bash
+pio run -e cyd2usb -t upload
 ```
 
 ```bash
