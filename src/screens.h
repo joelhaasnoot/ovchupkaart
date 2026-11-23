@@ -33,6 +33,7 @@ enum ResponseId : int {
   R_SALDO_TE_LAAG,
   R_GEBLOKKEERD,
   R_VERLOPEN,
+  R_WELKOM_NS,
   R_COUNT,
 };
 
@@ -41,5 +42,7 @@ extern const size_t RESPONSE_COUNT;
 
 void uiBegin(TFT_eSPI& tft);
 void uiDrawIdle(IdleStyle style, const char* stop, const char* clock);
-void uiDrawResponse(const Response& r, const char* clock, int fareCents, int balanceCents);
+// `extra` is an optional line drawn under the response's own lines (copied).
+void uiDrawResponse(const Response& r, const char* clock, int fareCents, int balanceCents,
+                    const char* extra = nullptr);
 void uiUpdateClock(const char* clock);

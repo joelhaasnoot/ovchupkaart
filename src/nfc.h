@@ -2,7 +2,7 @@
 
 #include <Arduino.h>
 
-// Minimal PN532 driver over I2C, without IRQ or reset lines (the CYD only has
+// Minimal PN532 driver over (bit-banged) I2C, without IRQ or reset lines (the CYD only has
 // two spare GPIOs on CN1). Card detection is asynchronous: the PN532 is told
 // to wait for a card indefinitely and the main loop polls its status byte, so
 // the touch screen stays responsive.
@@ -10,6 +10,7 @@
 enum class CardKind {
   OvChipkaart,  // MIFARE Classic family (SAK bit 0x08)
   Payment,      // ISO-DEP card/phone that answers the EMV PPSE select
+  NsTicket,     // MIFARE Ultralight / NTAG (SAK 0x00): NS single-use chip ticket
   Unsupported,  // anything else (Ultralight, ID cards, transit cards, ...)
   ReadError,    // card left the field mid-read
 };
@@ -21,7 +22,11 @@ struct CardTap {
   bool randomUid;  // 4-byte UID starting 0x08: changes every tap (phones, many bank cards)
   uint16_t atqa;
   uint8_t sak;
+  uint32_t expiry;  // payment cards: YYMMDD expiry date if it could be read, else 0
 };
+
+// The firmware's build date as YYMMDD: the only "today" without an RTC.
+uint32_t firmwareDate();
 
 class CardReader {
  public:
@@ -33,6 +38,7 @@ class CardReader {
 
   bool present() const { return ok_; }
   uint32_t firmware() const { return firmware_; }
+  uint32_t maxClockStretchUs() const;  // longest time the PN532 has held SCL low
 
  private:
   enum class State { Waiting, Removing };
@@ -46,8 +52,12 @@ class CardReader {
 
   bool setRetries(uint8_t passiveRetries);
   bool startWaiting();
+  void resetField();
+  bool isLastCard(const uint8_t* uid, uint8_t len) const;
   bool classify(const uint8_t* resp, int len, CardTap& tap);
-  int selectPpse();  // 1 = payment card, 0 = not a payment card, -1 = read error
+  int transceive(const uint8_t* apdu, uint8_t len, uint8_t* out, int maxLen);
+  int selectPpse(uint8_t* fci, int maxLen, int& fciLen);  // 1 = payment, 0 = not, -1 = read error
+  uint32_t readExpiry(const uint8_t* ppse, int ppseLen);
 
   bool ok_ = false;
   uint32_t firmware_ = 0;
@@ -55,4 +65,7 @@ class CardReader {
   bool commandPending_ = false;
   uint32_t nextRemovalCheck_ = 0;
   uint8_t emptyPolls_ = 0;
+  uint8_t lastUid_[10] = {};
+  uint8_t lastUidLen_ = 0;
+  uint32_t lastSeen_ = 0;  // millis() when the last card was last in the field
 };

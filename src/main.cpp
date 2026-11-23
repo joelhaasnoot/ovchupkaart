@@ -171,13 +171,13 @@ void showIdle() {
   state = State::Idle;
 }
 
-void showResponse(int idx, int fare, int balance) {
+void showResponse(int idx, int fare, int balance, const char* extra = nullptr) {
   lastResponse = idx;
   const Response& r = RESPONSES[idx];
 
   char clock[6];
   formatClock(clock, sizeof(clock));
-  uiDrawResponse(r, clock, fare, balance);
+  uiDrawResponse(r, clock, fare, balance, extra);
 
   if (r.tone == Tone::Success) {
     setLed(false, true, false);
@@ -282,21 +282,41 @@ CardState& cardFor(const CardTap& tap) {
 void handleCard(const CardTap& tap) {
   Serial.printf("Card: ATQA %04X SAK %02X UID ", tap.atqa, tap.sak);
   printUid(tap.uid, tap.uidLen);
-  const char* kinds[] = {"OV-chipkaart", "payment", "unsupported", "read error"};
-  Serial.printf(" -> %s%s\n", kinds[(int)tap.kind], tap.randomUid ? " (random UID)" : "");
+  const char* kinds[] = {"OV-chipkaart", "payment", "NS ticket", "unsupported", "read error"};
+  Serial.printf(" -> %s%s", kinds[(int)tap.kind], tap.randomUid ? " (random UID)" : "");
+  if (tap.expiry) {
+    Serial.printf(", expires 20%02lu-%02lu", (unsigned long)(tap.expiry / 10000),
+                  (unsigned long)(tap.expiry / 100 % 100));
+  }
+  Serial.println();
+
+  // Bank cards: show the expiry date on every screen, if the card gave one.
+  char expires[24] = "";
+  if (tap.kind == CardKind::Payment && tap.expiry) {
+    snprintf(expires, sizeof(expires), "Expires %02lu/%02lu", (unsigned long)(tap.expiry / 100 % 100),
+             (unsigned long)(tap.expiry / 10000));
+  }
+  auto show = [&](int idx, int fare, int balance) { showResponse(idx, fare, balance, expires); };
 
   switch (tap.kind) {
     case CardKind::ReadError:
-      showResponse(R_PROBEER_OPNIEUW, 0, 0);
+      show(R_PROBEER_OPNIEUW, 0, 0);
       return;
     case CardKind::Unsupported:
-      showResponse(R_NIET_GESCHIKT, 0, 0);
+      show(R_NIET_GESCHIKT, 0, 0);
+      return;
+    case CardKind::NsTicket:
+      show(R_WELKOM_NS, 0, 0);
       return;
     case CardKind::Payment:
+      if (tap.expiry != 0 && tap.expiry < firmwareDate()) {
+        show(R_VERLOPEN, 0, 0);
+        return;
+      }
       if (tap.randomUid) {
         // Phones and many bank cards change UID every tap, so the validator
         // can't know whether this is a check-in or check-out: "OK".
-        showResponse(R_OK_CREDITCARD, 0, 0);
+        show(R_OK_CREDITCARD, 0, 0);
         return;
       }
       break;
@@ -311,19 +331,19 @@ void handleCard(const CardTap& tap) {
   bool ov = (tap.kind == CardKind::OvChipkaart);
 
   if (repeat) {
-    showResponse(c.checkedIn ? R_AL_INGECHECKT : R_AL_UITGECHECKT, 0, 0);
+    show(c.checkedIn ? R_AL_INGECHECKT : R_AL_UITGECHECKT, 0, 0);
   } else if (!c.checkedIn) {
     if (ov && c.balance < MIN_CHECKIN_BALANCE) {
-      showResponse(R_SALDO_TE_LAAG, 0, 0);
+      show(R_SALDO_TE_LAAG, 0, 0);
     } else {
       c.checkedIn = true;
-      showResponse(ov ? R_IN_OV : R_IN_BETAALPAS, 0, 0);
+      show(ov ? R_IN_OV : R_IN_BETAALPAS, 0, 0);
     }
   } else {
     c.checkedIn = false;
     int fare = min<int>(90 + randomBelow(300), c.balance);
     c.balance -= fare;
-    showResponse(ov ? R_UIT_OV : R_UIT_BETAALPAS, fare, c.balance);
+    show(ov ? R_UIT_OV : R_UIT_BETAALPAS, fare, c.balance);
   }
   // After the screen is up, so a slow flash write never delays the response.
   saveCards();
@@ -391,6 +411,21 @@ void pollSerial() {
   }
 }
 
+// The reader can be plugged in later: while it's missing, look again every
+// few seconds.
+constexpr uint32_t READER_RETRY_MS = 5000;
+uint32_t lastReaderTry = 0;
+
+void connectReader() {
+  lastReaderTry = millis();
+  if (reader.begin(NFC_SDA, NFC_SCL)) {
+    Serial.printf("PN532 found, firmware %08lX (longest clock stretch %lu us)\n",
+                  (unsigned long)reader.firmware(), (unsigned long)reader.maxClockStretchUs());
+  } else {
+    Serial.println("No PN532 found on I2C (SDA 27, SCL 22): touch-only mode, retrying");
+  }
+}
+
 // --- Arduino ------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
@@ -411,11 +446,7 @@ void setup() {
   touch.begin(touchSpi);
   touch.setRotation(1);
 
-  if (reader.begin(NFC_SDA, NFC_SCL)) {
-    Serial.printf("PN532 found, firmware %08lX\n", (unsigned long)reader.firmware());
-  } else {
-    Serial.println("No PN532 found on I2C (SDA 27, SCL 22): touch-only mode");
-  }
+  connectReader();
 
   stopIndex = randomBelow(STOP_COUNT);
   lastClockMinute = currentMinute();
@@ -425,6 +456,11 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   beeper.update();
+
+  if (!reader.present() && state == State::Idle && now - lastReaderTry >= READER_RETRY_MS) {
+    connectReader();
+    now = millis();
+  }
 
   CardTap tap;
   if (reader.poll(tap)) {

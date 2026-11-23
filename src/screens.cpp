@@ -30,6 +30,9 @@ const Response RESPONSES[] = {
   {Tone::Error, "Saldo te laag", "Insufficient balance", {}, 3, false},
   {Tone::Error, "Kaart geblokkeerd", "Card blocked", {}, 3, false},
   {Tone::Error, "Kaart verlopen", "Card expired", {}, 3, false},
+
+  // NS single-use chip ticket (MIFARE Ultralight)
+  {Tone::Success, "Welkom bij NS", nullptr, {}, 1, false},
 };
 
 const size_t RESPONSE_COUNT = sizeof(RESPONSES) / sizeof(RESPONSES[0]);
@@ -263,7 +266,7 @@ void paintIdle(IdleStyle style, const char* stop) {
   }
 }
 
-void paintResponse(const Response& r, int fareCents, int balanceCents) {
+void paintResponse(const Response& r, int fareCents, int balanceCents, const char* extra) {
   Palette p = paletteFor(r.tone);
   drawFrame(p.bg, p.fg, p.rule);
   drawIcon(r.tone, ICON_CX, ICON_CY, p.bg);
@@ -302,6 +305,9 @@ void paintResponse(const Response& r, int fareCents, int balanceCents) {
       continue;
     }
     bodyY = drawWrapped(line, MARGIN, bodyY, BODY_MAX_W, BODY_LINE_H) + BODY_LINE_H + 4;
+  }
+  if (extra && *extra) {
+    drawWrapped(extra, MARGIN, bodyY, BODY_MAX_W, BODY_LINE_H);
   }
 
   if (r.showFare) {
@@ -370,8 +376,11 @@ void uiDrawIdle(IdleStyle style, const char* stop, const char* clock) {
   render([style, stop]() { paintIdle(style, stop); });
 }
 
-void uiDrawResponse(const Response& r, const char* clock, int fareCents, int balanceCents) {
+void uiDrawResponse(const Response& r, const char* clock, int fareCents, int balanceCents,
+                    const char* extra) {
+  static char extraLine[40];  // outlives this call: the clock redraw repaints it
   strlcpy(currentClock, clock, sizeof(currentClock));
+  strlcpy(extraLine, extra ? extra : "", sizeof(extraLine));
   const Response* rp = &r;
-  render([rp, fareCents, balanceCents]() { paintResponse(*rp, fareCents, balanceCents); });
+  render([rp, fareCents, balanceCents]() { paintResponse(*rp, fareCents, balanceCents, extraLine); });
 }

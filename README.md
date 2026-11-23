@@ -37,6 +37,7 @@ The RGB LED stands in for the scanner ring: green on success, red otherwise.
 | Red ✗ | Saldo te laag | Insufficient balance | 3 |
 | Red ✗ | Kaart geblokkeerd | Card blocked | 3 |
 | Red ✗ | Kaart verlopen | Card expired | 3 |
+| White ✓ | Welkom bij NS | (NS single-use chip ticket; not from the leaflet) | 1 |
 
 Add or change screens in the `RESPONSES` table in `src/screens.cpp`, and
 stops in `STOPS` in `src/main.cpp`.
@@ -77,8 +78,18 @@ switch 2 **OFF**) and wire it to the CYD's 4-pin **CN1** connector:
 | SDA | IO27 |
 | SCL | IO22 |
 
-IRQ and RSTO stay unconnected. At boot the serial log shows either
-`PN532 found, firmware …` or `No PN532 found … touch-only mode`.
+The pins may be labelled TX/RX as well as SDA/SCL: TX is SDA and RX is SCL.
+IRQ and RSTO stay unconnected. The switches are only read at power-up, so
+unplug the USB after changing them.
+
+At boot the serial log shows either `PN532 found, firmware …` or
+`No PN532 found … retrying`. While no reader is found, the board looks again
+every 5 s, so a reader can be connected while it's running.
+
+The reader is driven with bit-banged I2C, not the ESP32's I2C peripheral.
+While the PN532 is busy it holds the clock line low (clock stretching). The
+ESP32's hardware gives up partway through a byte, and the PN532 then refuses
+every command until it's power-cycled.
 
 With a reader attached, tapping a card behaves like a validator. Touching the
 screen still shows a random screen.
@@ -90,11 +101,24 @@ screen still shows a random screen.
 | Bank card with a fixed UID | IN Betaalpas / UIT Betaalpas |
 | Phone, or bank card with a random UID | OK Creditcard (it can't tell check-in from check-out) |
 | Same card again within 4 s | U bent al ingecheckt / uitgecheckt |
-| Other cards (Ultralight, ID cards, …) | Betaal anders: Kaart niet geschikt |
+| MIFARE Ultralight / NTAG (NS single-use ticket) | Welkom bij NS |
+| Other cards (ID cards, DESFire, …) | Betaal anders: Kaart niet geschikt |
 | Card pulled away mid-read | Probeer opnieuw |
 
+A card resting on the reader counts as one tap. If a card drops out and
+comes back within 2 s of last being seen (lifted slowly through the edge of
+the field), that's still the same tap and nothing new is shown.
+
 Payment cards are recognised by selecting the EMV payment directory
-(`2PAY.SYS.DDF01`) and checking that it exists. Card numbers are never read.
+(`2PAY.SYS.DDF01`). To read the expiry date, the app then selects the first
+payment application and starts a €0 transaction (Get Processing Options), the
+same opening steps any contactless terminal or card-reader app uses — no money
+moves and no cryptogram is requested. The record that holds the expiry date
+also holds the card number: only the expiry date (tag `5F24`, or the date in
+the track 2 data) is kept, the response buffers are wiped straight after, and
+the card number is never logged or stored. An expired card shows **Kaart
+verlopen**; other payment cards show the expiry as an `Expires MM/YYYY` line.
+There is no clock, so "expired" is judged against the firmware's build date.
 
 The last 16 cards (UID, checked in or not, pretend saldo) are saved to flash
 (NVS) after every tap, so a card checked in before a reboot can check out
