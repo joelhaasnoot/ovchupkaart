@@ -2,6 +2,7 @@
 // With a PN532 attached, tapping a real card or phone checks it in and out.
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <SPI.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
@@ -102,17 +103,22 @@ CardReader reader;
 
 // --- Simulated card state -----------------------------------------------------
 // Remembers recently seen cards (by UID) so they alternate IN / UIT, and gives
-// each OV-chipkaart a pretend saldo that goes down with every ride.
+// each OV-chipkaart a pretend saldo that goes down with every ride. The table
+// is saved to flash (NVS) after every tap, so it survives a reboot.
 struct CardState {
   uint8_t uid[10];
   uint8_t uidLen;
   bool used;
   bool checkedIn;
-  uint32_t lastTap;
-  int balance;  // cents
+  uint32_t lastTap;  // millis(); meaningless after a reboot, so reset on load
+  int balance;       // cents
 };
 
 CardState cards[16];
+
+// Bump when CardState or the table size changes, so old saves are ignored.
+constexpr uint32_t CARD_STORE_VERSION = 1;
+Preferences store;
 
 // --- Helpers ----------------------------------------------------------------
 void setLed(bool r, bool g, bool b) {
@@ -201,6 +207,57 @@ void showRandomResponse() {
   showResponse(idx, fare, balance);
 }
 
+void printUid(const uint8_t* uid, uint8_t len) {
+  for (int i = 0; i < len; i++) {
+    Serial.printf("%02X", uid[i]);
+  }
+}
+
+void loadCards() {
+  store.begin("ovchupkaart", false);
+  if (store.getUInt("version", 0) != CARD_STORE_VERSION ||
+      store.getBytesLength("cards") != sizeof(cards)) {
+    Serial.println("Cards: no saved state");
+    return;
+  }
+  store.getBytes("cards", cards, sizeof(cards));
+  int used = 0;
+  for (CardState& c : cards) {
+    c.lastTap = 0;
+    if (c.used) {
+      used++;
+    }
+  }
+  Serial.printf("Cards: loaded %d from flash\n", used);
+}
+
+void saveCards() {
+  uint32_t t = millis();
+  store.putBytes("cards", cards, sizeof(cards));
+  store.putUInt("version", CARD_STORE_VERSION);
+  Serial.printf("Cards: saved in %lu ms\n", (unsigned long)(millis() - t));
+}
+
+void clearCards() {
+  memset(cards, 0, sizeof(cards));
+  saveCards();
+}
+
+void listCards() {
+  int used = 0;
+  for (const CardState& c : cards) {
+    if (!c.used) {
+      continue;
+    }
+    used++;
+    Serial.print("  ");
+    printUid(c.uid, c.uidLen);
+    Serial.printf("  %s  saldo %d,%02d\n", c.checkedIn ? "ingecheckt" : "uitgecheckt",
+                  c.balance / 100, c.balance % 100);
+  }
+  Serial.printf("Cards: %d known\n", used);
+}
+
 CardState& cardFor(const CardTap& tap) {
   CardState* oldest = &cards[0];
   for (CardState& c : cards) {
@@ -224,9 +281,7 @@ CardState& cardFor(const CardTap& tap) {
 
 void handleCard(const CardTap& tap) {
   Serial.printf("Card: ATQA %04X SAK %02X UID ", tap.atqa, tap.sak);
-  for (int i = 0; i < tap.uidLen; i++) {
-    Serial.printf("%02X", tap.uid[i]);
-  }
+  printUid(tap.uid, tap.uidLen);
   const char* kinds[] = {"OV-chipkaart", "payment", "unsupported", "read error"};
   Serial.printf(" -> %s%s\n", kinds[(int)tap.kind], tap.randomUid ? " (random UID)" : "");
 
@@ -260,15 +315,79 @@ void handleCard(const CardTap& tap) {
   } else if (!c.checkedIn) {
     if (ov && c.balance < MIN_CHECKIN_BALANCE) {
       showResponse(R_SALDO_TE_LAAG, 0, 0);
-      return;
+    } else {
+      c.checkedIn = true;
+      showResponse(ov ? R_IN_OV : R_IN_BETAALPAS, 0, 0);
     }
-    c.checkedIn = true;
-    showResponse(ov ? R_IN_OV : R_IN_BETAALPAS, 0, 0);
   } else {
     c.checkedIn = false;
     int fare = min<int>(90 + randomBelow(300), c.balance);
     c.balance -= fare;
     showResponse(ov ? R_UIT_OV : R_UIT_BETAALPAS, fare, c.balance);
+  }
+  // After the screen is up, so a slow flash write never delays the response.
+  saveCards();
+}
+
+// --- Serial commands ----------------------------------------------------------
+// For testing without a reader:
+//   ov <hex uid>    fake an OV-chipkaart tap     (e.g. "ov 04A1B2C3")
+//   pay <hex uid>   fake a bank card tap (fixed UID)
+//   cards           list saved cards
+//   clear           forget all cards
+bool parseHexUid(const char* s, CardTap& tap) {
+  tap.uidLen = 0;
+  while (*s && tap.uidLen < sizeof(tap.uid)) {
+    unsigned int b;
+    if (!isxdigit((unsigned char)s[0]) || !isxdigit((unsigned char)s[1]) ||
+        sscanf(s, "%2x", &b) != 1) {
+      return false;
+    }
+    tap.uid[tap.uidLen++] = b;
+    s += 2;
+  }
+  return *s == '\0' && tap.uidLen >= 4;
+}
+
+void runCommand(char* line) {
+  char* arg = strchr(line, ' ');
+  if (arg) {
+    *arg++ = '\0';
+  }
+  bool ov = strcmp(line, "ov") == 0;
+  if (ov || strcmp(line, "pay") == 0) {
+    CardTap tap = {};
+    if (!arg || !parseHexUid(arg, tap)) {
+      Serial.println("Usage: ov|pay <uid: 4 to 10 bytes in hex>");
+      return;
+    }
+    tap.kind = ov ? CardKind::OvChipkaart : CardKind::Payment;
+    tap.atqa = ov ? 0x0004 : 0x0044;
+    tap.sak = ov ? 0x08 : 0x20;
+    tap.randomUid = !ov && tap.uidLen == 4 && tap.uid[0] == 0x08;
+    handleCard(tap);
+  } else if (strcmp(line, "cards") == 0) {
+    listCards();
+  } else if (strcmp(line, "clear") == 0) {
+    clearCards();
+    Serial.println("Cards: cleared");
+  } else if (line[0] != '\0') {
+    Serial.println("Commands: ov <uid>, pay <uid>, cards, clear");
+  }
+}
+
+void pollSerial() {
+  static char buf[48];
+  static size_t len = 0;
+  while (Serial.available()) {
+    char ch = Serial.read();
+    if (ch == '\r' || ch == '\n') {
+      buf[len] = '\0';
+      runCommand(buf);
+      len = 0;
+    } else if (len < sizeof(buf) - 1) {
+      buf[len++] = ch;
+    }
   }
 }
 
@@ -282,6 +401,7 @@ void setup() {
   setLed(false, false, false);
 
   beeper.begin();
+  loadCards();
 
   tft.init();
   tft.setRotation(1);  // landscape, USB connector on the right
@@ -309,8 +429,9 @@ void loop() {
   CardTap tap;
   if (reader.poll(tap)) {
     handleCard(tap);
-    now = millis();
   }
+  pollSerial();
+  now = millis();
 
   // Touch handling with release debounce: one response per tap.
   if (touch.touched()) {

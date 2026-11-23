@@ -95,7 +95,22 @@ screen still shows a random screen.
 
 Payment cards are recognised by selecting the EMV payment directory
 (`2PAY.SYS.DDF01`) and checking that it exists. Card numbers are never read.
-Check-in state and saldo live only in RAM and reset on reboot.
+
+The last 16 cards (UID, checked in or not, pretend saldo) are saved to flash
+(NVS) after every tap, so a card checked in before a reboot can check out
+after it. Only the UID is stored; phones and random-UID bank cards aren't
+stored at all.
+
+### Serial commands
+
+At 115200 baud, for testing without a reader:
+
+| Command | Effect |
+|---|---|
+| `ov 04A1B2C3` | Fake an OV-chipkaart tap with that UID |
+| `pay 04A1B2C3D4E5F6` | Fake a bank card tap (fixed UID) |
+| `cards` | List the saved cards |
+| `clear` | Forget all cards |
 
 The two-USB-port CYD variant uses an ST7789 panel. On that board, swap
 `-DILI9341_2_DRIVER=1` for `-DST7789_DRIVER=1`, and add
