@@ -1,0 +1,5 @@
+.pio/
+.vscode/
+.DS_Store
+# demo videos stay local
+*.mp4

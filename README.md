@@ -1,0 +1,112 @@
+# OVchupkaart
+
+A novelty OV validator for the ESP32 "Cheap Yellow Display" (ESP32-2432S028R).
+Each tap on the screen shows a random check-in response, copied from the
+Thales validator screens in the driver leaflet in this folder
+(`ARRIVA-3xFOLDER-OV-PAY-A4-THALES-B-JAN-2025-DIG.pdf`). The beep and LED
+match each response.
+
+## Behaviour
+
+| Event | What happens |
+|---|---|
+| Boot | Blue idle screen: **In-/uitchecken** + stop name, clock top-right |
+| Tap | Random response screen (never the same one twice in a row) + beeps + LED |
+| Tap during a response | Immediately another random response |
+| 4 s without touch | Back to idle, and the "bus" moves on to the next stop |
+| Hold 2.5 s | Toggle idle style: blue ↔ black with ✓ OV-chipkaart, Barcode / ✗ Betaalpas bar |
+
+Beeps follow the leaflet: **1×** check-in / OK, **2×** check-uit, **3×** fout.
+The RGB LED stands in for the scanner ring: green on success, red otherwise.
+
+## Screens
+
+| Tone | Title | Subtitle / lines | Beeps |
+|---|---|---|---|
+| White ✓ | IN | Betaalpas | 1 |
+| White ✓ | UIT | Betaalpas | 2 |
+| White ✓ | OK | Creditcard | 1 |
+| Yellow ⚠ | Probeer opnieuw | Try again | 3 |
+| Red ✗ | Betaal anders | Kaart niet geschikt | 3 |
+| White ✓ | OK | Ticket · Toegang OK | 1 |
+| Red ✗ | Betaal anders | Barcode niet geldig · Access denied · Barcode not valid | 3 |
+| White ✓ | IN | OV-chipkaart · Reizen op saldo | 1 |
+| White ✓ | UIT | OV-chipkaart · Rit € x,xx · Saldo € y,yy (random) | 2 |
+| Yellow ⚠ | U bent al ingecheckt | You have already checked in | 3 |
+| Yellow ⚠ | U bent al uitgecheckt | You have already checked out | 3 |
+| Red ✗ | Saldo te laag | Insufficient balance | 3 |
+| Red ✗ | Kaart geblokkeerd | Card blocked | 3 |
+| Red ✗ | Kaart verlopen | Card expired | 3 |
+
+Add or change screens in the `RESPONSES` table in `src/screens.cpp`, and
+stops in `STOPS` in `src/main.cpp`.
+
+## Layout (landscape 320×240)
+
+```
+┌──────────────────────────────────── 13:39 ┐
+├───────────────────────────────────────────┤  rule at y=22
+│  (icon)  TITLE              (FreeSansBold 18pt, or 12pt wrapped)
+│          Subtitle           (FreeSansBold 9pt)
+│
+│  Extra line 1               (FreeSansBold 9pt, from y≈132)
+│  Extra line 2
+└───────────────────────────────────────────┘
+```
+
+## Hardware
+
+| Function | GPIO |
+|---|---|
+| TFT ILI9341 (HSPI) | SCLK 14, MOSI 13, MISO 12, CS 15, DC 2, BL 21 |
+| Touch XPT2046 (VSPI) | CLK 25, MOSI 32, MISO 39, CS 33, IRQ 36 |
+| RGB LED (active low) | R 4, G 16, B 17 |
+| Speaker connector | 26 (needs a small 8 Ω speaker on the 2-pin JST) |
+
+There is no RTC, so the clock starts at the firmware's build time.
+
+### NFC reader (optional): PN532
+
+Set the PN532 module to **I2C mode** (on the common red V3 board: switch 1 **ON**,
+switch 2 **OFF**) and wire it to the CYD's 4-pin **CN1** connector:
+
+| PN532 | CYD CN1 |
+|---|---|
+| VCC | 3.3V |
+| GND | GND |
+| SDA | IO27 |
+| SCL | IO22 |
+
+IRQ and RSTO stay unconnected. At boot the serial log shows either
+`PN532 found, firmware …` or `No PN532 found … touch-only mode`.
+
+With a reader attached, tapping a card behaves like a validator. Touching the
+screen still shows a random screen.
+
+| Card | Result |
+|---|---|
+| OV-chipkaart (MIFARE Classic) | IN OV-chipkaart, then UIT OV-chipkaart with a pretend ride price and saldo |
+| OV-chipkaart with less than € 4,00 saldo | Saldo te laag (each card starts with a random pretend saldo) |
+| Bank card with a fixed UID | IN Betaalpas / UIT Betaalpas |
+| Phone, or bank card with a random UID | OK Creditcard (it can't tell check-in from check-out) |
+| Same card again within 4 s | U bent al ingecheckt / uitgecheckt |
+| Other cards (Ultralight, ID cards, …) | Betaal anders: Kaart niet geschikt |
+| Card pulled away mid-read | Probeer opnieuw |
+
+Payment cards are recognised by selecting the EMV payment directory
+(`2PAY.SYS.DDF01`) and checking that it exists. Card numbers are never read.
+Check-in state and saldo live only in RAM and reset on reboot.
+
+The two-USB-port CYD variant uses an ST7789 panel. On that board, swap
+`-DILI9341_2_DRIVER=1` for `-DST7789_DRIVER=1`, and add
+`tft.invertDisplay(true)` if the colours come out inverted (untested).
+
+## Build & flash
+
+```bash
+pio run -e cyd -t upload
+```
+
+```bash
+pio device monitor
+```
