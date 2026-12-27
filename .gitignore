@@ -3,3 +3,4 @@
 .DS_Store
 # demo videos stay local
 *.mp4
+input/

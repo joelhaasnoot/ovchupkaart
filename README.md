@@ -2,8 +2,7 @@
 
 A novelty OV validator for the ESP32 "Cheap Yellow Display" (ESP32-2432S028R).
 Each tap on the screen shows a random check-in response, copied from the
-Thales validator screens in the driver leaflet in this folder
-(`ARRIVA-3xFOLDER-OV-PAY-A4-THALES-B-JAN-2025-DIG.pdf`). The beep and LED
+Thales validator screens. The beep and LED
 match each response.
 
 ## Behaviour
